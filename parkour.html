@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>3D 파쿠르 게임</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#000; overflow:hidden; font-family:Arial,sans-serif; }
+canvas { display:block; }
+
+#hud {
+  position:fixed; top:0; left:0; width:100%; pointer-events:none; z-index:10;
+}
+#timer {
+  position:fixed; top:16px; left:50%; transform:translateX(-50%);
+  background:rgba(0,0,0,0.75); color:#fff; font-size:30px; font-weight:bold;
+  padding:8px 28px; border-radius:14px; border:2px solid #00cfff;
+  text-shadow:0 0 12px #00cfff; letter-spacing:2px;
+}
+#timer.red { border-color:#ff3333; color:#ff3333; text-shadow:0 0 12px #ff3333; animation:blink .5s infinite; }
+@keyframes blink { 50%{opacity:.4} }
+
+#jumpbar {
+  position:fixed; top:72px; left:50%; transform:translateX(-50%);
+  font-size:14px; color:#aef; background:rgba(0,0,0,.6);
+  padding:4px 16px; border-radius:8px; border:1px solid #336;
+}
+
+#controls {
+  position:fixed; bottom:16px; left:16px;
+  background:rgba(0,0,0,.7); color:#bbb; font-size:13px;
+  padding:10px 16px; border-radius:10px; border:1px solid #334; line-height:2;
+}
+
+#overlay {
+  position:fixed; inset:0; background:rgba(0,0,0,.88);
+  display:flex; flex-direction:column; align-items:center; justify-content:center; z-index:50;
+}
+#overlay h1 { font-size:54px; margin-bottom:16px; }
+#overlay p  { font-size:18px; color:#aaa; margin-bottom:28px; text-align:center; line-height:1.7; }
+#overlay button {
+  padding:14px 48px; font-size:20px; border:none; border-radius:12px; cursor:pointer;
+  background:linear-gradient(135deg,#0099ff,#0044cc); color:#fff; font-weight:bold;
+  box-shadow:0 4px 24px #0088ff88; transition:transform .1s;
+}
+#overlay button:hover { transform:scale(1.06); }
+.c-cyan  { color:#00ffff; text-shadow:0 0 20px #00ffff; }
+.c-gold  { color:#ffd700; text-shadow:0 0 24px #ffa500,0 0 48px #ff6600; }
+.c-red   { color:#ff4444; text-shadow:0 0 20px #ff2222; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="timer">5:00</div>
+<div id="jumpbar">점프 ■■ (더블점프)</div>
+<div id="controls">
+  ↑↓←→ : 이동 &nbsp;|&nbsp; Space : 점프 (3단) &nbsp;|&nbsp; R : 리스폰
+</div>
+<div id="overlay">
+  <h1 class="c-cyan">🏃 3D 파쿠르</h1>
+  <p>플랫폼을 건너 끝에 있는 트로피에 도달하세요!<br>
+     <span style="color:#ff5555">빨간 장애물</span>에 닿으면 즉사합니다.<br>
+     제한 시간: <strong style="color:#fff">5분</strong></p>
+  <button id="btnStart">게임 시작</button>
+</div>
+
+<script>
+// ── Three.js CDN inline (r134 core) ─────────────────────────────
+// We'll load from CDN
+</script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.134.0/build/three.min.js"></script>
+<script>
+'use strict';
+
+// ════════════════════════════════════════════════════════
+//  RENDERER / SCENE
+// ════════════════════════════════════════════════════════
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.setSize(innerWidth, innerHeight);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x050510);
+scene.fog = new THREE.FogExp2(0x050510, 0.016);
+
+const camera = new THREE.PerspectiveCamera(65, innerWidth/innerHeight, 0.1, 600);
+
+// ── Lights ──────────────────────────────────────────────
+scene.add(new THREE.AmbientLight(0x1a2a55, 1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(40, 80, 30);
+sun.castShadow = true;
+sun.shadow.mapSize.setScalar(2048);
+sun.shadow.camera.left = sun.shadow.camera.bottom = -120;
+sun.shadow.camera.right = sun.shadow.camera.top = 120;
+sun.shadow.camera.far = 400;
+scene.add(sun);
+scene.add(new THREE.HemisphereLight(0x334488, 0x111122, 0.6));
+
+// ── Stars ───────────────────────────────────────────────
+{
+  const g = new THREE.BufferGeometry();
+  const v = new Float32Array(3000*3);
+  for(let i=0;i<v.length;i+=3){
+    v[i]=(Math.random()-.5)*900;
+    v[i+1]=Math.random()*300;
+    v[i+2]=(Math.random()-.5)*900;
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(v,3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({color:0xffffff,size:.5})));
+}
+
+// ════════════════════════════════════════════════════════
+//  LEVEL LAYOUT
+// ════════════════════════════════════════════════════════
+//  Each platform: [cx, cy, cz,  w, h, d,  'type']
+const PLAT = [
+  // x    y    z    w   h   d    type
+  [  0,   0,   0,  12,  1, 12, 'start' ],  // 0 시작
+  [ 16,   0,   0,   6,  1,  6, 'norm'  ],  // 1
+  [ 27,   1,   0,   5,  1,  5, 'norm'  ],  // 2
+  [ 38,   2,   3,   5,  1,  8, 'norm'  ],  // 3
+  [ 50,   3,  -2,   4,  1,  4, 'norm'  ],  // 4
+  [ 61,   4,   0,   5,  1,  5, 'norm'  ],  // 5
+  [ 72,   5,   4,   4,  1,  4, 'norm'  ],  // 6
+  [ 83,   6,   0,   4,  1,  4, 'norm'  ],  // 7
+  [ 94,   7,  -3,   3,  1,  3, 'thin'  ],  // 8
+  [104,   8,   0,   4,  1,  4, 'norm'  ],  // 9
+  [115,   9,   3,   4,  1,  4, 'norm'  ],  // 10
+  [126,  10,   0,   4,  1,  4, 'norm'  ],  // 11
+  [137,  11,  -3,   4,  1,  4, 'norm'  ],  // 12
+  [148,  12,   0,   8,  1,  8, 'end'   ],  // 13 끝
+];
+
+// Moving platforms: [cx,cy,cz, w,h,d, axis, range, speed]
+const MOV_DEF = [
+  [ 22,  1,  0, 4,1,4, 'z', 5, 2.0],
+  [ 44,  3,  0, 4,1,4, 'x', 5, 1.8],
+  [ 56,  4,  0, 4,1,4, 'z', 4, 2.5],
+  [ 78,  6,  0, 3,1,3, 'x', 4, 2.2],
+  [110,  9,  0, 3,1,3, 'z', 4, 2.0],
+  [132, 11,  0, 3,1,3, 'x', 3, 1.5],
+];
+
+// Danger bars: [cx,cy,cz, w,h,d, moveAxis|'none', range, speed]
+const DAN_DEF = [
+  [ 11,  1.5,  0,  .6, 2.5, 8, 'none',  0,   0 ],
+  [ 22,  3,    0,  .6, 2.5, 6, 'x',     4, 1.8 ],
+  [ 38,  4,    0,  9,  .6,  .6,'y',     3, 2.0 ],
+  [ 56,  6,    0,  .6, 2.5, 6, 'z',     5, 1.8 ],
+  [ 72,  7,    0,  7,  .6,  .6,'none',  0,   0 ],
+  [ 88,  8,    0,  .6, 2.5, 6, 'x',     4, 2.0 ],
+  [104, 10,    0,  6,  .6,  .6,'y',     4, 1.5 ],
+  [120, 11,    0,  .6, 2.5, 8, 'none',  0,   0 ],
+  [143, 13,    0,  .6, 2.5, 10,'z',     5, 1.5 ],
+];
+
+// ── Helpers ─────────────────────────────────────────────
+function boxMesh(w,h,d, color, emissive=0x000000, wireColor=null) {
+  const g = new THREE.BoxGeometry(w,h,d);
+  const m = new THREE.MeshPhongMaterial({color, emissive, shininess:90});
+  const mesh = new THREE.Mesh(g, m);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  if(wireColor !== null) {
+    const wm = new THREE.LineSegments(
+      new THREE.EdgesGeometry(g),
+      new THREE.LineBasicMaterial({color:wireColor, transparent:true, opacity:.6})
+    );
+    mesh.add(wm);
+  }
+  return mesh;
+}
+
+function addTopDecal(cx,cy,cz, w,d, color) {
+  const g = new THREE.PlaneGeometry(w-.15, d-.15);
+  const m = new THREE.MeshBasicMaterial({color, transparent:true, opacity:.3, depthWrite:false});
+  const mesh = new THREE.Mesh(g,m);
+  mesh.rotation.x = -Math.PI/2;
+  mesh.position.set(cx, cy+.51, cz);
+  scene.add(mesh);
+}
+
+// ── Build static platforms ───────────────────────────────
+const allPlatforms = []; // {mesh, cx,cy,cz, w,h,d, moving:false}
+
+for(const [x,y,z,w,h,d,type] of PLAT) {
+  const isEnd   = type==='end';
+  const isStart = type==='start';
+  const color   = isEnd ? 0x117733 : isStart ? 0x115533 : type==='thin' ? 0x223366 : 0x1a3a88;
+  const emissive= isEnd ? 0x0a4422 : 0x060e22;
+  const wireC   = isEnd ? 0x00ff88 : 0x3366ff;
+  const mesh = boxMesh(w,h,d, color, emissive, wireC);
+  mesh.position.set(x,y,z);
+  addTopDecal(x, y, z, w, d, isEnd ? 0x00ff66 : 0x4488ff);
+  allPlatforms.push({mesh,cx:x,cy:y,cz:z,w,h,d,moving:false});
+}
+
+// ── Build moving platforms ───────────────────────────────
+const movingPlats = [];
+for(const [x,y,z,w,h,d,axis,range,speed] of MOV_DEF) {
+  const mesh = boxMesh(w,h,d, 0x224488, 0x081830, 0x55aaff);
+  mesh.position.set(x,y,z);
+  addTopDecal(x,y,z,w,d,0x55aaff);
+  const obj = {mesh,cx:x,cy:y,cz:z,w,h,d,axis,range,speed,t:Math.random()*Math.PI*2,moving:true};
+  movingPlats.push(obj);
+  allPlatforms.push(obj);
+}
+
+// ── Build danger bars ────────────────────────────────────
+const dangers = [];
+for(const [x,y,z,w,h,d,mAxis,range,speed] of DAN_DEF) {
+  const mesh = boxMesh(w,h,d, 0xdd1111, 0x550000, 0xff5555);
+  mesh.position.set(x,y,z);
+  // Pulsing point light near each bar
+  const pl = new THREE.PointLight(0xff2200, 1.5, 12);
+  pl.position.set(x,y,z);
+  scene.add(pl);
+  dangers.push({mesh,pl, ox:x,oy:y,oz:z, w,h,d, mAxis,range,speed, t:Math.random()*Math.PI*2});
+}
+
+// ── Trophy ───────────────────────────────────────────────
+const endP = PLAT[PLAT.length-1];
+const trophyGroup = new THREE.Group();
+trophyGroup.position.set(endP[0], endP[1]+endP[4]/2+2, endP[2]);
+scene.add(trophyGroup);
+
+// base
+const tb = new THREE.Mesh(
+  new THREE.CylinderGeometry(.9,1.1,.45,24),
+  new THREE.MeshPhongMaterial({color:0xb8860b,shininess:200})
+); trophyGroup.add(tb);
+// stem
+const ts = new THREE.Mesh(
+  new THREE.CylinderGeometry(.3,.3,1.2,12),
+  new THREE.MeshPhongMaterial({color:0xd4a017,shininess:200})
+);
+ts.position.y=.82; trophyGroup.add(ts);
+// cup
+const tc = new THREE.Mesh(
+  new THREE.CylinderGeometry(1.4,.5,2,24,1,true),
+  new THREE.MeshPhongMaterial({color:0xffd700,shininess:300,side:THREE.DoubleSide})
+);
+tc.position.y=2.2; trophyGroup.add(tc);
+// rim
+const tr = new THREE.Mesh(
+  new THREE.TorusGeometry(1.4,.12,8,32),
+  new THREE.MeshPhongMaterial({color:0xffee00,shininess:300})
+);
+tr.rotation.x=Math.PI/2; tr.position.y=3.2; trophyGroup.add(tr);
+// star
+const tstar = new THREE.Mesh(
+  new THREE.OctahedronGeometry(.5,0),
+  new THREE.MeshPhongMaterial({color:0xffff44, emissive:0xaaaa00, shininess:400})
+);
+tstar.position.y=4.1; trophyGroup.add(tstar);
+
+const trophyLight = new THREE.PointLight(0xffd700, 3, 20);
+trophyLight.position.copy(trophyGroup.position).y += 2;
+scene.add(trophyLight);
+
+// ════════════════════════════════════════════════════════
+//  PLAYER
+// ════════════════════════════════════════════════════════
+const playerGroup = new THREE.Group();
+scene.add(playerGroup);
+
+// Body
+const pbody = new THREE.Mesh(
+  new THREE.BoxGeometry(.7,1,.6),
+  new THREE.MeshPhongMaterial({color:0x00ddff, emissive:0x005566})
+);
+pbody.position.y=.5; playerGroup.add(pbody);
+// Head
+const phead = new THREE.Mesh(
+  new THREE.BoxGeometry(.55,.55,.55),
+  new THREE.MeshPhongMaterial({color:0x00bbdd, emissive:0x003344})
+);
+phead.position.y=1.27; playerGroup.add(phead);
+// Eyes
+[-1,1].forEach(s=>{
+  const eye = new THREE.Mesh(
+    new THREE.SphereGeometry(.09,8,8),
+    new THREE.MeshBasicMaterial({color:0xffffff})
+  );
+  eye.position.set(s*.16,.07,.27); phead.add(eye);
+});
+// Player glow
+const playerLight = new THREE.PointLight(0x00ddff, 1.2, 8);
+scene.add(playerLight);
+
+// ════════════════════════════════════════════════════════
+//  PHYSICS / GAME STATE
+// ════════════════════════════════════════════════════════
+const START = { x:0, y:1.5, z:0 };
+const state = {
+  px:START.x, py:START.y, pz:START.z,
+  vx:0, vy:0, vz:0,
+  onGround:false, jumpsLeft:Infinity,
+  dead:false, won:false,
+  running:false,
+  timeLeft:300,
+};
+
+function respawn() {
+  state.px=START.x; state.py=START.y; state.pz=START.z;
+  state.vx=0; state.vy=0; state.vz=0;
+  state.onGround=false; state.jumpsLeft=3;
+  state.dead=false; state.won=false;
+}
+
+// ── Input ────────────────────────────────────────────────
+const K = {};
+addEventListener('keydown', e=>{
+  K[e.code]=true;
+  if(e.code==='Space'){ e.preventDefault(); jump(); }
+  if(e.code==='KeyR') respawn();
+  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault();
+});
+addEventListener('keyup', e=>{ K[e.code]=false; });
+
+function jump() {
+  if(!state.running||state.dead||state.won) return;
+  if(state.jumpsLeft>0){ state.vy=11; state.jumpsLeft--; }
+}
+
+// ── Camera fixed ─────────────────────────────────────────
+const cam = { yaw: Math.PI, pitch:.42, dist:14 };
+
+// ════════════════════════════════════════════════════════
+//  UI
+// ════════════════════════════════════════════════════════
+const timerEl  = document.getElementById('timer');
+const jumpEl   = document.getElementById('jumpbar');
+const overlayEl= document.getElementById('overlay');
+
+document.getElementById('btnStart').onclick = ()=>{
+  overlayEl.style.display='none';
+  state.running=true;
+  state.timeLeft=300;
+  respawn();
+  lastTs=performance.now();
+  requestAnimationFrame(loop);
+};
+
+function showResult(win) {
+  state.running=false;
+  const remain = `${Math.floor(state.timeLeft/60)}:${String(Math.floor(state.timeLeft%60)).padStart(2,'0')}`;
+  if(win){
+    overlayEl.innerHTML=`
+      <h1 class="c-gold">🏆 클리어!</h1>
+      <p>트로피를 획득했습니다!<br>남은 시간: <strong style="color:#fff">${remain}</strong></p>
+      <button onclick="location.reload()">다시 하기</button>`;
+  } else {
+    const why = state.dead ? '빨간 장애물에 닿았습니다!' : '시간이 초과되었습니다!';
+    const icon = state.dead ? '💀' : '⏰';
+    overlayEl.innerHTML=`
+      <h1 class="c-red">${icon} 게임 오버</h1>
+      <p>${why}</p>
+      <button onclick="location.reload()">다시 하기</button>`;
+  }
+  overlayEl.style.display='flex';
+}
+
+// ════════════════════════════════════════════════════════
+//  COLLISION (AABB)
+// ════════════════════════════════════════════════════════
+const PR = .35; // player half-width/depth
+const PH = 1.0; // player half-height (total height 2 = 1 below, 1 above origin)
+
+function platBox(p) {
+  const m = p.mesh;
+  return {
+    x0:m.position.x-p.w/2, x1:m.position.x+p.w/2,
+    y0:m.position.y-p.h/2, y1:m.position.y+p.h/2,
+    z0:m.position.z-p.d/2, z1:m.position.z+p.d/2,
+  };
+}
+function danBox(d) {
+  return {
+    x0:d.mesh.position.x-d.w/2, x1:d.mesh.position.x+d.w/2,
+    y0:d.mesh.position.y-d.h/2, y1:d.mesh.position.y+d.h/2,
+    z0:d.mesh.position.z-d.d/2, z1:d.mesh.position.z+d.d/2,
+  };
+}
+
+function playerBox() {
+  return {
+    x0:state.px-PR, x1:state.px+PR,
+    y0:state.py-PH, y1:state.py+PH,
+    z0:state.pz-PR, z1:state.pz+PR,
+  };
+}
+
+function overlap(a,b) {
+  return a.x1>b.x0&&a.x0<b.x1 && a.y1>b.y0&&a.y0<b.y1 && a.z1>b.z0&&a.z0<b.z1;
+}
+
+// ════════════════════════════════════════════════════════
+//  MAIN LOOP
+// ════════════════════════════════════════════════════════
+let lastTs = 0;
+
+function loop(ts) {
+  if(!state.running) return;
+  const dt = Math.min((ts-lastTs)/1000, .05);
+  lastTs = ts;
+
+  // ── Timer ──────────────────────────────────
+  state.timeLeft -= dt;
+  if(state.timeLeft<=0){ state.timeLeft=0; showResult(false); return; }
+  const m=Math.floor(state.timeLeft/60), s=Math.floor(state.timeLeft%60);
+  timerEl.textContent=`${m}:${String(s).padStart(2,'0')}`;
+  timerEl.className = state.timeLeft<30 ? 'red' : '';
+
+  // ── Jump indicator ─────────────────────────
+  jumpEl.textContent = `점프: ∞ (무한점프)`;
+
+  // ── Animate moving platforms ───────────────
+  for(const p of movingPlats) {
+    p.t += dt*p.speed;
+    const off = Math.sin(p.t)*p.range;
+    if(p.axis==='x') p.mesh.position.x = p.cx+off;
+    else             p.mesh.position.z = p.cz+off;
+  }
+
+  // ── Animate dangers ────────────────────────
+  for(const d of dangers) {
+    d.t += dt;
+    if(d.mAxis!=='none') {
+      const off = Math.sin(d.t*d.speed)*d.range;
+      if(d.mAxis==='x')      { d.mesh.position.x=d.ox+off; d.pl.position.x=d.ox+off; }
+      else if(d.mAxis==='y') { d.mesh.position.y=d.oy+off; d.pl.position.y=d.oy+off; }
+      else                   { d.mesh.position.z=d.oz+off; d.pl.position.z=d.oz+off; }
+    }
+    d.pl.intensity = 1.2+Math.sin(ts*.004)*0.4;
+  }
+
+  // ── Trophy ─────────────────────────────────
+  trophyGroup.rotation.y += dt*1.8;
+  tstar.rotation.y += dt*4;
+  trophyLight.intensity = 2+Math.sin(ts*.003)*1;
+
+  // ── Player ─────────────────────────────────
+  if(!state.dead && !state.won) {
+    updatePlayer(dt);
+  }
+
+  // ── Camera fixed angle, follows player position ──
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  camera.position.set(
+    state.px + cy*cp*cam.dist,
+    state.py + sp*cam.dist,
+    state.pz + sy*cp*cam.dist
+  );
+  camera.lookAt(state.px, state.py+.5, state.pz);
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+
+function updatePlayer(dt) {
+  // ── Movement direction (camera-relative) ────
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+  const fw  = {x:-cy, z:-sy};
+  const rgt = {x: sy, z:-cy};
+  let mx=0, mz=0;
+  if(K['ArrowUp']   ||K['KeyW']) { mx+=fw.x;  mz+=fw.z;  }
+  if(K['ArrowDown'] ||K['KeyS']) { mx-=fw.x;  mz-=fw.z;  }
+  if(K['ArrowLeft'] ||K['KeyA']) { mx-=rgt.x; mz-=rgt.z; }
+  if(K['ArrowRight']||K['KeyD']) { mx+=rgt.x; mz+=rgt.z; }
+
+  const len=Math.sqrt(mx*mx+mz*mz);
+  const SPD=9;
+  if(len>.01){
+    mx/=len; mz/=len;
+    state.vx = mx*SPD;
+    state.vz = mz*SPD;
+    playerGroup.rotation.y = Math.atan2(mx,mz);
+  } else {
+    state.vx *= .75;
+    state.vz *= .75;
+  }
+
+  // gravity
+  state.vy -= 28*dt;
+
+  // move
+  state.px += state.vx*dt;
+  state.py += state.vy*dt;
+  state.pz += state.vz*dt;
+
+  // ── Platform collision ───────────────────────
+  state.onGround = false;
+  for(const p of allPlatforms) {
+    const pb = platBox(p);
+    const plr = playerBox();
+    if(!overlap(plr,pb)) continue;
+
+    const ox = Math.min(plr.x1-pb.x0, pb.x1-plr.x0);
+    const oy = Math.min(plr.y1-pb.y0, pb.y1-plr.y0);
+    const oz = Math.min(plr.z1-pb.z0, pb.z1-plr.z0);
+
+    if(oy<=ox && oy<=oz) {
+      if(pb.y1-plr.y0 < plr.y1-pb.y0) {
+        state.py = pb.y1+PH;
+        if(state.vy<0) { state.vy=0; state.onGround=true; state.jumpsLeft=Infinity; }
+      } else {
+        state.py = pb.y0-PH;
+        if(state.vy>0) state.vy=0;
+      }
+    } else if(ox<=oz) {
+      if(plr.x1-pb.x0 < pb.x1-plr.x0) { state.px=pb.x0-PR; state.vx=0; }
+      else                               { state.px=pb.x1+PR; state.vx=0; }
+    } else {
+      if(plr.z1-pb.z0 < pb.z1-plr.z0) { state.pz=pb.z0-PR; state.vz=0; }
+      else                               { state.pz=pb.z1+PR; state.vz=0; }
+    }
+  }
+
+  // ── Danger collision ─────────────────────────
+  const plr2 = playerBox();
+  for(const d of dangers) {
+    if(overlap(plr2, danBox(d))) {
+      state.dead=true;
+      pbody.material.color.set(0xff2200);
+      pbody.material.emissive.set(0x880000);
+      phead.material.color.set(0xff2200);
+      setTimeout(()=>showResult(false), 700);
+      return;
+    }
+  }
+
+  // ── Fall death ───────────────────────────────
+  if(state.py < -25) {
+    state.dead=true;
+    setTimeout(()=>showResult(false), 300);
+    return;
+  }
+
+  // ── Trophy reach ─────────────────────────────
+  const tp = trophyGroup.position;
+  const td = Math.hypot(state.px-tp.x, state.py-tp.y, state.pz-tp.z);
+  if(td<3.5) { state.won=true; showResult(true); return; }
+
+  // ── Sync meshes ──────────────────────────────
+  playerGroup.position.set(state.px, state.py, state.pz);
+  playerLight.position.set(state.px, state.py+1, state.pz);
+}
+
+// ── Resize ───────────────────────────────────────────────
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+
+// Initial render
+renderer.render(scene, camera);
+</script>
+</body>
+</html>
