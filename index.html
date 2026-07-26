@@ -52,7 +52,7 @@ canvas { display:block; }
 <body>
 <canvas id="c"></canvas>
 <div id="timer">5:00</div>
-<div id="jumpbar">점프 ■■ (더블점프)</div>
+<div id="jumpbar">점프 ■■■ (3단점프)</div>
 <div id="controls">
   ↑↓←→ : 이동 &nbsp;|&nbsp; Space : 점프 (3단) &nbsp;|&nbsp; R : 리스폰
 </div>
@@ -300,7 +300,7 @@ const START = { x:0, y:1.5, z:0 };
 const state = {
   px:START.x, py:START.y, pz:START.z,
   vx:0, vy:0, vz:0,
-  onGround:false, jumpsLeft:Infinity,
+  onGround:false, jumpsLeft:3,
   dead:false, won:false,
   running:false,
   timeLeft:300,
@@ -418,7 +418,7 @@ function loop(ts) {
   timerEl.className = state.timeLeft<30 ? 'red' : '';
 
   // ── Jump indicator ─────────────────────────
-  jumpEl.textContent = `점프: ∞ (무한점프)`;
+  jumpEl.textContent = `점프: ${'■'.repeat(state.jumpsLeft)}${'□'.repeat(3-state.jumpsLeft)} (3단점프)`;
 
   // ── Animate moving platforms ───────────────
   for(const p of movingPlats) {
@@ -509,7 +509,7 @@ function updatePlayer(dt) {
     if(oy<=ox && oy<=oz) {
       if(pb.y1-plr.y0 < plr.y1-pb.y0) {
         state.py = pb.y1+PH;
-        if(state.vy<0) { state.vy=0; state.onGround=true; state.jumpsLeft=Infinity; }
+        if(state.vy<0) { state.vy=0; state.onGround=true; state.jumpsLeft=3; }
       } else {
         state.py = pb.y0-PH;
         if(state.vy>0) state.vy=0;
